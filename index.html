@@ -1,0 +1,771 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>三國殺 · 朋友聯機版</title>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;font-family:-apple-system,"PingFang HK","Microsoft JhengHei",sans-serif;background:#17110b;color:#f3e9d2}
+header{padding:14px 16px 6px;text-align:center}
+h1{margin:0;font-size:26px;letter-spacing:4px;color:#e8c476}
+.sub{color:#b8a888;font-size:13px;margin-top:4px}
+main{max-width:980px;margin:0 auto;padding:12px}
+.card{background:#241a10;border:1px solid #4a3820;border-radius:14px;padding:16px;margin-bottom:12px}
+label{display:block;font-size:13px;color:#cbb894}
+input,select{width:100%;padding:12px;border-radius:10px;border:1px solid #5a4630;background:#17110b;color:#f3e9d2;font-size:16px;margin:6px 0 12px}
+button{padding:12px 16px;border:0;border-radius:10px;background:#8c2f22;color:#fff;font-size:16px;font-weight:700;cursor:pointer}
+button.alt{background:#3d5a3a}button.ghost{background:#3a2c1c;color:#e8c476}button:disabled{opacity:.45}
+.row{display:flex;gap:10px;flex-wrap:wrap}.row>*{flex:1}
+#err{display:none;background:#5a1d16;border:1px solid #a33;padding:12px;border-radius:10px;margin-bottom:12px;white-space:pre-wrap}
+#roomCode{font-size:34px;letter-spacing:6px;text-align:center;color:#e8c476;font-weight:800}
+.player{border:1px solid #4a3820;border-radius:12px;padding:10px;background:#20160d;min-width:140px;flex:1 1 150px}
+.player.turn{border-color:#e8c476;box-shadow:0 0 0 2px #e8c47655}
+.player.dead{opacity:.45}.player.me{border-color:#7aa87a}
+.player.targetable{cursor:pointer;outline:2px dashed #e8c476}
+.hp{color:#ff7b6b;letter-spacing:2px}.meta{font-size:12px;color:#b8a888;line-height:1.5}
+#players{display:flex;gap:10px;flex-wrap:wrap}
+#hand{display:flex;gap:8px;flex-wrap:wrap}
+.pcard{width:76px;min-height:104px;border-radius:10px;background:linear-gradient(160deg,#f7ecd2,#e2cfa3);color:#2b1d0e;padding:8px;cursor:pointer;border:3px solid transparent;position:relative}
+.pcard.sel{border-color:#c0392b;transform:translateY(-6px)}
+.pcard.nm{font-weight:800;font-size:17px;line-height:1.25}
+.pcard.tp{font-size:11px;color:#7a5c33;margin-top:4px}
+.pcard.suit{position:absolute;bottom:6px;right:8px;font-size:14px}
+.pcard.red{color:#a02020}
+#log{height:150px;overflow:auto;font-size:13px;line-height:1.65;background:#120d08;border-radius:10px;padding:10px}
+#prompt{display:none;background:#5a4310;border:1px solid #e8c476;border-radius:12px;padding:14px;margin-bottom:12px}
+#status{font-size:15px;line-height:1.6}
+.small{font-size:12px;color:#b8a888;line-height:1.6}
+.hidden{display:none!important}
+.badge{display:inline-block;background:#3a2c1c;border-radius:20px;padding:2px 9px;font-size:12px;margin-right:4px}
+</style>
+</head>
+<body>
+<header><h1>三 國 殺</h1><div class="sub">朋友聯機同房對戰 · 身份局簡化版</div></header>
+<main>
+<div id="err"></div>
+
+<section id="lobby" class="card">
+<label>你嘅名字</label>
+<input id="name" maxlength="12" placeholder="例如：阿明">
+<div class="row">
+<button id="createBtn">開房做房主</button>
+</div>
+<hr style="border-color:#4a3820;margin:18px 0">
+<label>房號（朋友畀你嗰 6 個字）</label>
+<input id="joinCode" maxlength="6" placeholder="例如：K7M2QX" style="text-transform:uppercase;letter-spacing:4px;text-align:center">
+<button id="joinBtn" class="alt" style="width:100%">入房加入</button>
+<p class="small">玩法：房主開房後將房號畀朋友，朋友入房號加入。2–8 人可玩，唔夠人房主可加 AI 補位。房主部手機／電腦要保持開住呢頁，佢係牌局主機。手牌只有自己睇到。</p>
+</section>
+
+<section id="room" class="card hidden">
+<div class="small" style="text-align:center">房號（畀朋友輸入）</div>
+<div id="roomCode">------</div>
+<div id="lobbyPlayers" style="margin:12px 0;line-height:1.9"></div>
+<div id="hostControls" class="hidden">
+<label>AI 補位數量（0–6）</label>
+<input id="botCount" type="number" min="0" max="6" value="3">
+<button id="startBtn" style="width:100%">開始遊戲</button>
+<p class="small">總人數（真人＋AI）要 2–8 人。建議至少 4 人身份局先好玩；2 人會係主公對反賊單挑。</p>
+</div>
+<div id="waitMsg" class="small">等房主開始遊戲…</div>
+</section>
+
+<section id="game" class="hidden">
+<div id="prompt"></div>
+<div class="card"><div id="status"></div><div class="meta" id="deckInfo"></div></div>
+<div id="players"></div>
+<div class="card" style="margin-top:12px">
+<div style="font-weight:800;margin-bottom:8px">我嘅手牌 <span class="meta" id="myInfo"></span></div>
+<div id="hand"></div>
+<div class="row" style="margin-top:12px">
+<button id="confirmBtn" class="alt">出牌</button>
+<button id="skillBtn" class="ghost">發動技能</button>
+<button id="endBtn">結束出牌</button>
+</div>
+<p class="small" id="hint">揀一張牌，再撳目標玩家；唔使目標嘅牌揀完撳「出牌」。借刀殺人要先撳有武器嘅人，再撳受害者。</p>
+</div>
+<div class="card"><div style="font-weight:800;margin-bottom:6px">牌局紀錄</div><div id="log"></div></div>
+<button id="againBtn" class="ghost hidden" style="width:100%">返大廳再開一局</button>
+</section>
+</main>
+<script>
+'use strict';
+/* ================= 資料 ================= */
+const GENERALS=[
+{name:'曹操',hp:4,skill:'奸雄',desc:'受到傷害後摸一張牌'},
+{name:'劉備',hp:4,skill:'仁德',desc:'出牌階段限一次，將一張手牌交畀其他角色'},
+{name:'關羽',hp:4,skill:'武聖',desc:'紅色牌可當使用'},
+{name:'張飛',hp:4,skill:'咆哮',desc:'出牌階段可使用任意張'},
+{name:'趙雲',hp:4,skill:'龍膽',desc:'可當、可當'},
+{name:'諸葛亮',hp:3,skill:'空城',desc:'冇手牌時不能成為或目標'},
+{name:'黃月英',hp:3,skill:'集智',desc:'使用錦囊牌後摸一張牌'},
+{name:'孫權',hp:4,skill:'制衡',desc:'出牌階段限一次，棄一張牌摸一張牌'},
+{name:'周瑜',hp:3,skill:'英姿',desc:'摸牌階段多摸一張牌'},
+{name:'呂布',hp:4,skill:'無雙',desc:'需要兩張先可抵消'},
+{name:'貂蟬',hp:3,skill:'閉月',desc:'回合結束時摸一張牌'},
+{name:'華佗',hp:3,skill:'急救',desc:'紅色牌可當救人'},
+{name:'郭嘉',hp:3,skill:'遺計',desc:'受到傷害後摸兩張牌'},
+{name:'馬超',hp:4,skill:'馬術',desc:'與其他角色距離 -1'},
+{name:'黃忠',hp:4,skill:'烈弓',desc:'無視距離'},
+];
+const WEAPONS={'青釭劍':2,'丈八蛇矛':3,'青龍偃月刀':3,'貫石斧':3,'方天畫戟':4,'麒麟弓':5};
+const IDENTITIES={2:['主公','反賊'],3:['主公','反賊','內奸'],4:['主公','忠臣','反賊','內奸'],
+5:['主公','忠臣','反賊','反賊','內奸'],6:['主公','忠臣','反賊','反賊','反賊','內奸'],
+7:['主公','忠臣','忠臣','反賊','反賊','反賊','內奸'],8:['主公','忠臣','忠臣','反賊','反賊','反賊','反賊','內奸']};
+const $=id=>document.getElementById(id);
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const shuffle=a=>{for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a};
+function showErr(m){const e=$('err');e.style.display='block';e.textContent=m}
+function clearErr(){$('err').style.display='none'}
+/* ================= 連線 / 大廳 ================= */
+let peer=null,isHost=false,myId=null,hostConn=null,roomCode='';
+let lobby=[]; // host only: [{id,name,conn,connected}]
+let view=null; // latest personalised state from host
+let selectedCard=null,selectedTargets=[],discardSel=new Set();
+const PEER_PREFIX='sgsroom-hk-';
+function myName(){const n=$('name').value.trim()||'玩家';localStorage.setItem('sgs-name',n);return n}
+$('name').value=localStorage.getItem('sgs-name')||'';
+function makeCode(){const c='ABCDEFGHJKMNPQRSTUVWXYZ23456789';let s='';for(let i=0;i<6;i++)s+=c[Math.floor(Math.random()*c.length)];return s}
+function peerReady(){
+  if(typeof Peer==='undefined'){showErr('載入唔到聯機程式（PeerJS）。請檢查網絡，重新整理頁面再試。');return false}
+  return true;
+}
+$('createBtn').onclick=()=>{
+  clearErr();if(!peerReady())return;
+  isHost=true;myId='host';roomCode=makeCode();
+  lobby=[{id:'host',name:myName(),conn:null,connected:true}];
+  peer=new Peer(PEER_PREFIX+roomCode.toLowerCase());
+  peer.on('open',()=>{showRoom();renderLobby()});
+  peer.on('connection',conn=>{
+    conn.on('data',d=>hostOnData(conn,d));
+    conn.on('close',()=>hostOnClose(conn));
+    conn.on('error',()=>hostOnClose(conn));
+  });
+  peer.on('error',e=>{
+    if(e.type==='unavailable-id'){roomCode=makeCode();peer.destroy();$('createBtn').click();return}
+    showErr('開房失敗：'+e.type+'。請重新整理再試，或者檢查網絡／防火牆。');
+  });
+};
+$('joinBtn').onclick=()=>{
+  clearErr();if(!peerReady())return;
+  const code=$('joinCode').value.trim().toUpperCase();
+  if(code.length!==6){showErr('請輸入 6 個字嘅房號。');return}
+  isHost=false;roomCode=code;
+  peer=new Peer();
+  peer.on('open',()=>{
+    hostConn=peer.connect(PEER_PREFIX+code.toLowerCase(),{reliable:true});
+    const timer=setTimeout(()=>showErr('連唔到房主：房號可能錯、房主已離開，或者網絡阻擋 WebRTC。請核對房號再試。'),12000);
+    hostConn.on('open',()=>{clearTimeout(timer);hostConn.send({type:'hello',name:myName()});showRoom()});
+    hostConn.on('data',d=>guestOnData(d));
+    hostConn.on('close',()=>showErr('同房主斷線。牌局由房主主機運行，請叫房主保持頁面開住；重新整理後用同一名字入返同一房號可嘗試重連。'));
+    hostConn.on('error',e=>showErr('連線錯誤：'+e.type));
+  });
+  peer.on('error',e=>showErr('加入失敗：'+e.type+'。請核對房號同網絡再試。'));
+};
+function showRoom(){$('lobby').classList.add('hidden');$('room').classList.remove('hidden');$('roomCode').textContent=roomCode;
+  $('hostControls').classList.toggle('hidden',!isHost);$('waitMsg').classList.toggle('hidden',isHost)}
+function renderLobby(){
+  $('lobbyPlayers').innerHTML=lobby.map((p,i)=>`<div>${i+1}. ${esc(p.name)} ${p.id==='host'?'（房主）':''} ${p.connected?'':'<span class=meta>已斷線</span>'}</div>`).join('')
+    +`<div class="meta">真人 ${lobby.length} 人</div>`;
+}
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function guestOnData(d){
+  if(d.type==='welcome'){myId=d.id;renderLobbyGuest(d.lobby)}
+  else if(d.type==='lobby'){renderLobbyGuest(d.lobby)}
+  else if(d.type==='view'){view=d.view;renderGame()}
+  else if(d.type==='error'){showErr(d.msg)}
+}
+function renderLobbyGuest(names){
+  $('lobbyPlayers').innerHTML=names.map((n,i)=>`<div>${i+1}. ${esc(n)}</div>`).join('')+`<div class="meta">真人 ${names.length} 人</div>`;
+}
+function sendAction(action){
+  if(isHost){hostHandleAction('host',action)}
+  else if(hostConn&&hostConn.open){hostConn.send({type:'action',action})}
+  else showErr('未連上房主，動作送唔出。');
+}
+/* ================= 房主：牌局狀態 ================= */
+let G=null; // host authoritative state
+let promptState=null,promptResolve=null,playResolve=null,busy=false,gameOver=false;
+function buildDeck(){
+  const spec=[['殺',30,'基本'],['閃',15,'基本'],['桃',8,'基本'],['酒',3,'基本'],
+  ['過河拆橋',6,'錦囊'],['順手牽羊',5,'錦囊'],['無中生有',4,'錦囊'],['決鬥',3,'錦囊'],
+  ['南蠻入侵',3,'錦囊'],['萬箭齊發',1,'錦囊'],['桃園結義',1,'錦囊'],['五穀豐登',2,'錦囊'],
+  ['借刀殺人',2,'錦囊'],['無懈可擊',4,'錦囊'],
+  ['青釭劍',1,'武器'],['丈八蛇矛',1,'武器'],['青龍偃月刀',1,'武器'],['貫石斧',1,'武器'],['方天畫戟',1,'武器'],['麒麟弓',1,'武器'],
+  ['八卦陣',2,'防具'],['仁王盾',1,'防具'],['+1馬',2,'防禦馬'],['-1馬',2,'進攻馬']];
+  const suits=['♠','♥','♣','♦'];let id=0;const deck=[];
+  for(const [name,n,type] of spec)for(let i=0;i<n;i++){
+    const suit=suits[Math.floor(Math.random()*4)];
+    deck.push({id:++id,name,type,suit,rank:1+Math.floor(Math.random()*13),red:(suit==='♥'||suit==='♦')});
+  }
+  return shuffle(deck);
+}
+function hostOnData(conn,d){
+  if(d.type==='hello'){
+    // reconnect by same name
+    const exist=lobby.find(p=>p.name===d.name&&!p.connected&&p.id!=='host');
+    if(exist){exist.conn=conn;exist.connected=true;conn._pid=exist.id;
+      conn.send({type:'welcome',id:exist.id,lobby:lobby.map(p=>p.name)});
+      log(`${exist.name} 重連返入牌局`);broadcast();renderLobby();return}
+    if(G&&G.started){conn.send({type:'error',msg:'牌局已經開始，唔可以中途加入（重連要用返原本名字）。'});return}
+    if(lobby.length>=8){conn.send({type:'error',msg:'房間已滿（8 人）。'});return}
+    const id='p'+Math.random().toString(36).slice(2,8);
+    lobby.push({id,name:d.name||'玩家',conn,connected:true});conn._pid=id;
+    conn.send({type:'welcome',id,lobby:lobby.map(p=>p.name)});
+    renderLobby();broadcastLobby();return;
+  }
+  if(d.type==='action'&&conn._pid)hostHandleAction(conn._pid,d.action);
+}
+function hostOnClose(conn){
+  const p=lobby.find(x=>x.conn===conn);if(!p)return;
+  p.connected=false;renderLobby();
+  if(G&&G.started){log(`${p.name} 斷線，暫由 AI 代打`);const gp=G.players.find(x=>x.id===p.id);if(gp)gp.autoAI=true;broadcast()}
+}
+function broadcastLobby(){
+  for(const p of lobby)if(p.conn&&p.conn.open)p.conn.send({type:'lobby',lobby:lobby.map(x=>x.name)});
+}
+$('startBtn').onclick=()=>{
+  const bots=Math.max(0,Math.min(6,parseInt($('botCount').value||'0',10)));
+  const total=lobby.length+bots;
+  if(total<2||total>8){showErr(`總人數要 2–8 人，而家係 ${total} 人。請調整 AI 數量。`);return}
+  clearErr();startGame(bots);
+};
+function startGame(botCount){
+  const humans=lobby.map(p=>({id:p.id,name:p.name,isBot:false,connected:p.connected}));
+  const botNames=['AI·子龍','AI·雲長','AI·翼德','AI·孔明','AI·公瑾','AI·奉先','AI·孟德','AI·玄德'];
+  for(let i=0;i<botCount;i++)humans.push({id:'bot'+i,name:botNames[i],isBot:true,connected:true});
+  const identities=shuffle([...IDENTITIES[humans.length]]);
+  const generals=shuffle([...GENERALS]);
+  G={started:true,deck:buildDeck(),discard:[],log:[],turn:0,phase:'開始',currentId:null,prompt:null,winner:null,
+     players:humans.map((h,i)=>{
+       const gen=generals[i];const identity=identities[i];
+       const maxHp=gen.hp+(identity==='主公'&&humans.length>=5?1:0);
+       return {...h,identity,general:gen.name,skill:gen.skill,skillDesc:gen.desc,
+         hp:maxHp,maxHp,hand:[],equip:{weapon:null,armor:null,plusHorse:null,minusHorse:null},
+         alive:true,autoAI:false,shaUsed:0,jiuBuff:0,skillUsed:false};
+     })};
+  for(const p of G.players)drawCards(p,4,true);
+  const lord=G.players.find(p=>p.identity==='主公');
+  G.turn=G.players.indexOf(lord);
+  log(`遊戲開始！${lord.name} 係主公（${lord.general}）。身份其餘保密，殺死反賊摸三張牌。`);
+  broadcast();
+  runGame().catch(e=>{console.error(e);showErr('牌局引擎錯誤：'+e.message)});
+}
+function log(m){if(G){G.log.push(m);if(G.log.length>120)G.log.shift()}}
+function drawCards(p,n,silent){
+  for(let i=0;i<n;i++){
+    if(!G.deck.length){G.deck=shuffle(G.discard);G.discard=[];log('牌堆用完，洗棄牌堆')}
+    if(G.deck.length)p.hand.push(G.deck.pop());
+  }
+  if(!silent)log(`${p.name} 摸咗 ${n} 張牌`);
+}
+function viewFor(pid){
+  return {started:true,winner:G.winner,phase:G.phase,currentId:G.currentId,deckCount:G.deck.length,
+    prompt:G.prompt?{playerId:G.prompt.playerId,kind:G.prompt.kind,need:G.prompt.need,count:G.prompt.count,msg:G.prompt.msg}:null,
+    log:G.log.slice(-80),
+    players:G.players.map(p=>({id:p.id,name:p.name,isBot:p.isBot,connected:p.connected,alive:p.alive,
+      general:p.general,skill:p.skill,skillDesc:p.skillDesc,hp:p.hp,maxHp:p.maxHp,
+      identity:(p.id===pid||p.identity==='主公'||!p.alive||G.winner)?p.identity:'？',
+      handCount:p.hand.length,hand:p.id===pid?p.hand:[],
+      equip:{weapon:p.equip.weapon?.name||null,armor:p.equip.armor?.name||null,
+             plusHorse:p.equip.plusHorse?.name||null,minusHorse:p.equip.minusHorse?.name||null}}))};
+}
+function broadcast(){
+  if(!G)return;
+  view=viewFor('host');renderGame();
+  for(const p of lobby){
+    if(p.conn&&p.conn.open)p.conn.send({type:'view',view:viewFor(p.id)});
+  }
+}
+function P(id){return G.players.find(p=>p.id===id)}
+function alivePlayers(){return G.players.filter(p=>p.alive)}
+function removeCard(p,cardId){const i=p.hand.findIndex(c=>c.id===cardId);if(i<0)return null;return p.hand.splice(i,1)[0]}
+function discardCard(p,cardId){const c=removeCard(p,cardId);if(c)G.discard.push(c);return c}
+/* ================= 規則工具 ================= */
+function distance(a,b){
+  const alive=alivePlayers();const ia=alive.indexOf(a),ib=alive.indexOf(b);
+  if(ia<0||ib<0)return 99;
+  let d=Math.min(Math.abs(ia-ib),alive.length-Math.abs(ia-ib));
+  if(b.equip.plusHorse)d+=1;
+  if(a.equip.minusHorse)d-=1;
+  if(a.skill==='馬術')d-=1;
+  return Math.max(1,d);
+}
+function shaRange(a){return a.skill==='烈弓'?99:(a.equip.weapon?WEAPONS[a.equip.weapon.name]:1)}
+function canUseAs(p,card,need){
+  if(card.name===need)return true;
+  if(p.skill==='龍膽'&&((need==='閃'&&card.name==='殺')||(need==='殺'&&card.name==='閃')))return true;
+  if(p.skill==='武聖'&&need==='殺'&&card.red)return true;
+  if(p.skill==='急救'&&need==='桃'&&card.red)return true;
+  return false;
+}
+function findUsable(p,need){return p.hand.find(c=>canUseAs(p,c,need))||null}
+function seatOrderFrom(p){
+  const alive=alivePlayers();const i=alive.indexOf(p);
+  return alive.map((_,k)=>alive[(i+k)%alive.length]);
+}
+async function askResponse(p,need,msg,timeoutSec=20){
+  if(gameOver||!p.alive)return null;
+  if(p.isBot||p.autoAI||!p.connected){
+    await sleep(650);
+    const c=findUsable(p,need);
+    if(!c)return null;
+    if(need==='無懈可擊'&&Math.random()<0.45)return null;
+    return discardCard(p,c.id);
+  }
+  if(!findUsable(p,need)&&need!=='殺')return null;
+  return new Promise(resolve=>{
+    promptState={playerId:p.id,kind:'respond',need,msg};
+    G.prompt=promptState;broadcast();
+    const timer=setTimeout(()=>{if(promptState&&promptState.playerId===p.id){promptState=null;G.prompt=null;broadcast();resolve(null)}},timeoutSec*1000);
+    promptResolve=(cardId)=>{
+      clearTimeout(timer);promptState=null;G.prompt=null;
+      if(cardId==null){broadcast();resolve(null);return}
+      const card=p.hand.find(c=>c.id===cardId);
+      if(card&&canUseAs(p,card,need)){discardCard(p,cardId);broadcast();resolve(card)}
+      else{broadcast();resolve(null)}
+    };
+  });
+}
+async function askDiscard(p,count){
+  if(count<=0)return;
+  if(p.isBot||p.autoAI||!p.connected){
+    await sleep(500);
+    // AI 棄最唔重要嘅牌：優先棄閃以外？簡單棄尾
+    const sorted=[...p.hand].sort((a,b)=>(a.name==='桃'?1:0)-(b.name==='桃'?1:0));
+    for(let i=0;i<count&&sorted.length;i++)discardCard(p,sorted.shift().id);
+    log(`${p.name} 棄咗 ${count} 張牌`);broadcast();return;
+  }
+  return new Promise(resolve=>{
+    promptState={playerId:p.id,kind:'discard',count,msg:`手牌上限 ${p.hp}，請揀 ${count} 張牌棄掉`};
+    G.prompt=promptState;broadcast();
+    const timer=setTimeout(()=>{if(promptState&&promptState.playerId===p.id){
+      for(let i=0;i<count&&p.hand.length;i++)discardCard(p,p.hand[p.hand.length-1].id);
+      promptState=null;G.prompt=null;log(`${p.name} 超時，自動棄牌`);broadcast();resolve()}},30000);
+    promptResolve=(cardIds)=>{
+      clearTimeout(timer);
+      let done=0;
+      for(const id of (cardIds||[])){if(done>=count)break;if(discardCard(p,id))done++}
+      while(done<count&&p.hand.length){discardCard(p,p.hand[p.hand.length-1].id);done++}
+      promptState=null;G.prompt=null;log(`${p.name} 棄咗 ${count} 張牌`);broadcast();resolve();
+    };
+  });
+}
+function checkWin(){
+  const lord=G.players.find(p=>p.identity==='主公');
+  const rebels=G.players.filter(p=>p.identity==='反賊');
+  const traitor=G.players.find(p=>p.identity==='內奸');
+  if(!lord.alive){
+    const alive=alivePlayers();
+    G.winner=(traitor&&alive.length===1&&alive[0]===traitor)?'內奸獲勝！':'反賊獲勝！';
+  }else if(rebels.every(p=>!p.alive)&&(!traitor||!traitor.alive)){
+    G.winner='主公同忠臣獲勝！';
+  }
+  if(G.winner){gameOver=true;log('🏆 '+G.winner);broadcast()}
+  return gameOver;
+}
+async function damage(target,amount,source,cardName){
+  if(!target.alive||gameOver)return;
+  target.hp-=amount;
+  log(`💥 ${target.name} 受到 ${amount} 點傷害（體力 ${Math.max(target.hp,0)}/${target.maxHp}）`);
+  if(target.skill==='奸雄'&&target.alive){drawCards(target,1,true);log(`${target.name}【奸雄】摸一張牌`)}
+  if(target.skill==='遺計'&&target.alive){drawCards(target,2,true);log(`${target.name}【遺計】摸兩張牌`)}
+  broadcast();
+  if(target.hp<=0)await dying(target,source);
+}
+async function dying(p,source){
+  log(`☠️ ${p.name} 瀕死，需要 ${1-p.hp} 個【桃】！`);
+  while(p.hp<=0&&!gameOver){
+    let saved=false;
+    for(const saver of seatOrderFrom(p)){
+      if(p.hp>0)break;
+      const need=(saver===p)?'桃':'桃';
+      // 自己可用酒
+      let card=null;
+      if(saver===p&&(saver.isBot||saver.autoAI||!saver.connected)){
+        const jiu=saver.hand.find(c=>c.name==='酒');
+        if(jiu){discardCard(saver,jiu.id);card=jiu}
+      }
+      if(!card)card=await askResponse(saver,need,`${p.name} 瀕死！用【桃】救佢？`,15);
+      if(card){p.hp+=1;saved=true;log(`🍑 ${saver.name} 用【${card.name}】救返 ${p.name}（體力 ${p.hp}）`);broadcast()}
+    }
+    if(!saved)break;
+  }
+  if(p.hp<=0&&p.alive){
+    p.alive=false;log(`⚰️ ${p.name}（${p.general}）死亡，身份係【${p.identity}】`);
+    G.discard.push(...p.hand);p.hand=[];
+    for(const k in p.equip)if(p.equip[k]){G.discard.push(p.equip[k]);p.equip[k]=null}
+    if(source&&source.alive){
+      if(p.identity==='反賊'){drawCards(source,3,true);log(`${source.name} 殺死反賊，摸三張牌`)}
+      if(p.identity==='忠臣'&&source.identity==='主公'){
+        G.discard.push(...source.hand);source.hand=[];
+        for(const k in source.equip)if(source.equip[k]){G.discard.push(source.equip[k]);source.equip[k]=null}
+        log(`主公誤殺忠臣，棄置所有牌`);
+      }
+    }
+    broadcast();checkWin();
+  }
+}
+async function useSha(attacker,target,bonus=0){
+  if(!target.alive||gameOver)return;
+  if(target.skill==='空城'&&target.hand.length===0){log(`${target.name}【空城】，【殺】無效`);return}
+  if(target.equip.armor&&target.equip.armor.name==='仁王盾'){
+    // 簡化：仁王盾擋黑色殺——呢度以隨機花色判斷唔到來源牌，改為 50% 提示
+  }
+  let need=attacker.skill==='無雙'?2:1;
+  for(let i=0;i<need;i++){
+    let dodged=false;
+    if(target.equip.armor&&target.equip.armor.name==='八卦陣'){
+      if(!G.deck.length){G.deck=shuffle(G.discard);G.discard=[]}
+      const judge=G.deck.pop();G.discard.push(judge);
+      log(`${target.name}【八卦陣】判定 ${judge.suit}${judge.rank} ${judge.red?'紅色，視為出【閃】':'黑色，判定失敗'}`);
+      if(judge.red)dodged=true;
+    }
+    if(!dodged){
+      const card=await askResponse(target,'閃',`${attacker.name} 對你出【殺】！用【閃】？${need>1?`（需要 ${need} 張，而家第 ${i+1} 張）`:''}`);
+      if(card){log(`${target.name} 出【${card.name}】閃避`);dodged=true}
+    }
+    if(!dodged){await damage(target,1+bonus,attacker,'殺');return}
+  }
+  log(`${attacker.name} 嘅【殺】被抵消`);
+  broadcast();
+}
+async function askWuxie(user,trickName,targets){
+  for(const p of seatOrderFrom(user)){
+    if(p===user||!p.alive)continue;
+    if(!p.hand.some(c=>c.name==='無懈可擊'))continue;
+    const card=await askResponse(p,'無懈可擊',`${user.name} 用【${trickName}】，用【無懈可擊】抵消？`,12);
+    if(card){log(`🛡️ ${p.name} 用【無懈可擊】抵消【${trickName}】`);broadcast();return true}
+  }
+  return false;
+}
+async function resolvePlay(p,card,targetIds){
+  const targets=(targetIds||[]).map(P).filter(Boolean);
+  const t=targets[0];
+  const isTrick=card.type==='錦囊'&&card.name!=='無懈可擊';
+  log(`${p.name} 使用【${card.name}】${t?' → '+targets.map(x=>x.name).join('、'):''}`);
+  if(isTrick&&await askWuxie(p,card.name,targets)){/* cancelled */}
+  else switch(card.name){
+    case '殺':{
+      p.shaUsed++;
+      const bonus=p.jiuBuff;p.jiuBuff=0;
+      await useSha(p,t,bonus);break}
+    case '桃':p.hp=Math.min(p.maxHp,p.hp+1);log(`${p.name} 回復 1 點體力（${p.hp}/${p.maxHp}）`);break;
+    case '酒':p.jiuBuff=1;log(`${p.name} 飲酒，下一張【殺】傷害 +1`);break;
+    case '無中生有':drawCards(p,2);break;
+    case '桃園結義':for(const x of alivePlayers())if(x.hp<x.maxHp)x.hp++;log('所有角色回復 1 點體力');break;
+    case '五穀豐登':for(const x of seatOrderFrom(p))drawCards(x,1,true);log('所有角色各摸一張牌');break;
+    case '過河拆橋':{
+      const zones=['weapon','armor','plusHorse','minusHorse'].filter(k=>t.equip[k]);
+      if(t.hand.length&&(Math.random()<0.6||!zones.length)){
+        const c=t.hand[Math.floor(Math.random()*t.hand.length)];discardCard(t,c.id);
+        log(`${p.name} 拆咗 ${t.name} 一張手牌`);
+      }else if(zones.length){const k=zones[0];G.discard.push(t.equip[k]);log(`${p.name} 拆咗 ${t.name} 嘅【${t.equip[k].name}】`);t.equip[k]=null}
+      break}
+    case '順手牽羊':{
+      if(t.hand.length){const c=t.hand[Math.floor(Math.random()*t.hand.length)];removeCard(t,c.id);p.hand.push(c);
+        log(`${p.name} 順走 ${t.name} 一張手牌`)}
+      else{const k=['weapon','armor','plusHorse','minusHorse'].find(k=>t.equip[k]);
+        if(k){p.hand.push(t.equip[k]);log(`${p.name} 順走 ${t.name} 嘅【${t.equip[k].name}】`);t.equip[k]=null}}
+      break}
+    case '決鬥':{
+      let attacker=t,defender=p;
+      while(true){
+        const c=await askResponse(attacker,'殺',`【決鬥】！${defender.name} 向你挑戰，出【殺】？`);
+        if(!c){await damage(attacker,1,defender,'決鬥');break}
+        log(`${attacker.name} 決鬥出【${c.name}】`);
+        [attacker,defender]=[defender,attacker];
+        if(gameOver)break;
+      }
+      break}
+    case '南蠻入侵':
+      for(const x of seatOrderFrom(p)){if(x===p||!x.alive)continue;
+        const c=await askResponse(x,'殺','【南蠻入侵】！出【殺】抵擋？');
+        if(c)log(`${x.name} 出【${c.name}】抵擋南蠻`);else await damage(x,1,p,'南蠻入侵');
+        if(gameOver)break}
+      break;
+    case '萬箭齊發':
+      for(const x of seatOrderFrom(p)){if(x===p||!x.alive)continue;
+        const c=await askResponse(x,'閃','【萬箭齊發】！用【閃】？');
+        if(c)log(`${x.name} 出【${c.name}】避開萬箭`);else await damage(x,1,p,'萬箭齊發');
+        if(gameOver)break}
+      break;
+    case '借刀殺人':{
+      const holder=targets[0],victim=targets[1];
+      const c=await askResponse(holder,'殺',`${p.name} 借你把刀殺 ${victim.name}，出【殺】？唔出就要交出武器`);
+      if(c){log(`${holder.name} 被迫對 ${victim.name} 出【殺】`);await useSha(holder,victim)}
+      else if(holder.equip.weapon){p.hand.push(holder.equip.weapon);
+        log(`${holder.name} 交出【${holder.equip.weapon.name}】畀 ${p.name}`);holder.equip.weapon=null}
+      break}
+    default:
+      if(card.type==='武器'||card.type==='防具'||card.type==='防禦馬'||card.type==='進攻馬'){
+        const slot=card.type==='武器'?'weapon':card.type==='防具'?'armor':card.type==='防禦馬'?'plusHorse':'minusHorse';
+        if(p.equip[slot])G.discard.push(p.equip[slot]);
+        p.equip[slot]=card;log(`${p.name} 裝備【${card.name}】`);
+      }
+  }
+  if(isTrick&&p.skill==='集智'&&p.alive){drawCards(p,1,true);log(`${p.name}【集智】摸一張牌`)}
+  broadcast();
+}
+function validatePlay(p,card,targetIds){
+  const targets=(targetIds||[]).map(P).filter(Boolean);
+  const t=targets[0];
+  const needTarget=['殺','過河拆橋','順手牽羊','決鬥','借刀殺人'];
+  if(needTarget.includes(card.name)&&!t)return '要揀目標玩家';
+  if(t&&(t===p||!t.alive))return '目標唔啱';
+  switch(card.name){
+    case '殺':
+      if(p.skill!=='咆哮'&&p.shaUsed>=1)return '每回合只可以出一張【殺】（張飛除外）';
+      if(distance(p,t)>shaRange(p))return `距離唔夠：你同 ${t.name} 距離 ${distance(p,t)}，攻擊範圍 ${shaRange(p)}`;
+      if(t.skill==='空城'&&t.hand.length===0)return '諸葛亮空城，唔可以做【殺】目標';
+      break;
+    case '閃':return '【閃】唔可以主動出';
+    case '無懈可擊':return '【無懈可擊】要等錦囊出現時先出';
+    case '桃':if(p.hp>=p.maxHp)return '你冇受傷，唔使食桃';break;
+    case '順手牽羊':if(distance(p,t)>1)return '【順手牽羊】距離要 1';break;
+    case '過河拆橋':if(!t.hand.length&&!Object.values(t.equip).some(Boolean))return '目標冇牌可拆';break;
+    case '決鬥':if(t.skill==='空城'&&t.hand.length===0)return '諸葛亮空城，唔可以決鬥';break;
+    case '借刀殺人':{
+      const holder=targets[0],victim=targets[1];
+      if(!holder||!victim)return '借刀殺人要揀兩個人：先有武器嘅，再受害者';
+      if(!holder.equip.weapon)return holder.name+' 冇武器';
+      if(victim===holder||victim===p)return '受害者唔可以係自己或者持刀者';
+      if(distance(holder,victim)>shaRange(holder))return '持刀者打唔到受害者（距離唔夠）';
+      break}
+  }
+  return null;
+}
+async function hostPlayCard(pid,cardId,targetIds){
+  const p=P(pid);if(!p||!p.alive)return;
+  const card=p.hand.find(c=>c.id===cardId);if(!card)return;
+  // 武聖/龍膽：紅牌或閃當殺
+  let eff=card;
+  if(card.name!=='殺'&&canUseAs(p,card,'殺')&&(targetIds||[]).length){
+    eff={...card,name:'殺'};
+  }
+  const err=validatePlay(p,eff,targetIds);
+  if(err){sendErrorTo(pid,err);return}
+  removeCard(p,cardId);
+  if(eff.type==='武器'||eff.type==='防具'||eff.type==='防禦馬'||eff.type==='進攻馬'){
+    // resolvePlay 會將 card 放入裝備，唔好入棄牌
+  }else G.discard.push(card);
+  broadcast();
+  await resolvePlay(p,eff,targetIds);
+}
+function sendErrorTo(pid,msg){
+  if(pid==='host')showErr(msg);
+  else{const lp=lobby.find(x=>x.id===pid);if(lp&&lp.conn&&lp.conn.open)lp.conn.send({type:'error',msg})}
+}
+async function hostSkill(pid,cardId,targetId){
+  const p=P(pid);if(!p||p.skillUsed)return;
+  if(p.skill==='制衡'){
+    const c=discardCard(p,cardId);if(!c){sendErrorTo(pid,'制衡要揀一張手牌棄掉');return}
+    p.skillUsed=true;drawCards(p,1,true);log(`${p.name}【制衡】棄一張摸一張`);broadcast();return;
+  }
+  if(p.skill==='仁德'){
+    const t=P(targetId);const card=p.hand.find(c=>c.id===cardId);
+    if(!t||t===p||!card){sendErrorTo(pid,'仁德要揀一張手牌同一個目標');return}
+    removeCard(p,cardId);t.hand.push(card);p.skillUsed=true;
+    log(`${p.name}【仁德】將一張牌交畀 ${t.name}`);broadcast();return;
+  }
+  sendErrorTo(pid,'你嘅技能係被動技能，唔使撳');
+}
+/* AI */
+function botTarget(p){
+  const others=alivePlayers().filter(x=>x!==p);
+  if(p.identity==='反賊'||p.identity==='內奸'){
+    const lord=others.find(x=>x.identity==='主公');if(lord&&Math.random()<0.7)return lord;
+  }
+  if(p.identity==='忠臣'||p.identity==='主公'){
+    const known=others.filter(x=>x.identity==='反賊');
+    if(known.length)return known.sort((a,b)=>a.hp-b.hp)[0];
+  }
+  return others.sort((a,b)=>a.hp-b.hp)[0];
+}
+async function botPlayPhase(p){
+  let guard=0;
+  while(p.alive&&!gameOver&&guard++<12){
+    await sleep(700);
+    const tao=p.hand.find(c=>c.name==='桃');
+    if(tao&&p.hp<p.maxHp){await hostPlayCard(p.id,tao.id,[]);continue}
+    const equip=p.hand.find(c=>['武器','防具','防禦馬','進攻馬'].includes(c.type));
+    if(equip){await hostPlayCard(p.id,equip.id,[]);continue}
+    const free=p.hand.find(c=>['無中生有','桃園結義','五穀豐登'].includes(c.name));
+    if(free){await hostPlayCard(p.id,free.id,[]);continue}
+    const target=botTarget(p);if(!target)break;
+    const trick=p.hand.find(c=>['過河拆橋','決鬥'].includes(c.name));
+    if(trick&&target.hand.length){await hostPlayCard(p.id,trick.id,[target.id]);continue}
+    const shun=p.hand.find(c=>c.name==='順手牽羊');
+    if(shun&&distance(p,target)<=1&&target.hand.length){await hostPlayCard(p.id,shun.id,[target.id]);continue}
+    const aoe=p.hand.find(c=>['南蠻入侵','萬箭齊發'].includes(c.name));
+    if(aoe&&alivePlayers().length>2&&Math.random()<0.6){await hostPlayCard(p.id,aoe.id,[]);continue}
+    const sha=p.hand.find(c=>canUseAs(p,c,'殺'));
+    const inRange=alivePlayers().filter(x=>x!==p&&distance(p,x)<=shaRange(p))
+      .sort((a,b)=>a.hp-b.hp);
+    if(sha&&inRange.length&&(p.skill==='咆哮'||p.shaUsed<1)){
+      const prefer=(p.identity==='反賊')?inRange.find(x=>x.identity==='主公')||inRange[0]:inRange[0];
+      await hostPlayCard(p.id,sha.id,[prefer.id]);continue;
+    }
+    break;
+  }
+}
+async function runGame(){
+  gameOver=false;
+  while(!gameOver){
+    const p=G.players[G.turn%G.players.length];
+    G.turn++;
+    if(!p.alive)continue;
+    G.currentId=p.id;p.shaUsed=0;p.jiuBuff=0;p.skillUsed=false;
+    G.phase='摸牌階段';log(`—— ${p.name}（${p.general}）嘅回合 ——`);broadcast();
+    await sleep(600);
+    drawCards(p,2+(p.skill==='英姿'?1:0));broadcast();
+    G.phase='出牌階段';broadcast();
+    if(p.isBot||p.autoAI||!p.connected){await botPlayPhase(p)}
+    else{
+      await new Promise(resolve=>{playResolve=resolve;
+        // 超時保護：3 分鐘自動結束
+        setTimeout(()=>{if(playResolve===resolve){playResolve=null;resolve()}},180000);
+      });
+    }
+    if(gameOver)break;
+    if(p.alive){
+      G.phase='棄牌階段';broadcast();
+      if(p.hand.length>p.hp)await askDiscard(p,p.hand.length-p.hp);
+      if(p.skill==='閉月'&&p.alive){drawCards(p,1,true);log(`${p.name}【閉月】摸一張牌`)}
+    }
+    broadcast();
+    if(checkWin())break;
+  }
+  G.phase='遊戲結束';G.currentId=null;broadcast();
+}
+async function hostHandleAction(pid,action){
+  if(!G||!G.started)return;
+  if(action.kind==='respond'||action.kind==='pass'){
+    if(promptState&&promptState.playerId===pid&&promptState.kind==='respond'&&promptResolve){
+      const r=promptResolve;promptResolve=null;
+      r(action.kind==='pass'?null:action.cardId);
+    }
+    return;
+  }
+  if(action.kind==='discard'){
+    if(promptState&&promptState.playerId===pid&&promptState.kind==='discard'&&promptResolve){
+      const r=promptResolve;promptResolve=null;r(action.cardIds||[]);
+    }
+    return;
+  }
+  if(busy||gameOver)return;
+  if(G.currentId!==pid||G.phase!=='出牌階段'){sendErrorTo(pid,'未到你出牌');return}
+  busy=true;
+  try{
+    if(action.kind==='play')await hostPlayCard(pid,action.cardId,action.targetIds||[]);
+    else if(action.kind==='skill')await hostSkill(pid,action.cardId,action.targetId);
+    else if(action.kind==='end'){
+      log(`${P(pid).name} 結束出牌`);broadcast();
+      if(playResolve){const r=playResolve;playResolve=null;r()}
+    }
+  }finally{busy=false;broadcast()}
+}
+/* ================= 畫面 ================= */
+function renderGame(){
+  if(!view)return;
+  $('room').classList.add('hidden');$('lobby').classList.add('hidden');$('game').classList.remove('hidden');
+  const me=view.players.find(p=>p.id===myId);
+  const cur=view.players.find(p=>p.id===view.currentId);
+  $('status').innerHTML=view.winner?`🏆 <b>${esc(view.winner)}</b>`
+    :`${esc(view.phase)}${cur?` · 而家係 <b>${esc(cur.name)}</b> 嘅回合`:''}${view.currentId===myId&&view.phase==='出牌階段'?' · <b style="color:#e8c476">到你出牌！</b>':''}`;
+  $('deckInfo').textContent=`牌堆剩 ${view.deckCount} 張`;
+  $('againBtn').classList.toggle('hidden',!view.winner);
+  // prompt
+  const pr=view.prompt,box=$('prompt');
+  if(pr&&pr.playerId===myId){
+    box.style.display='block';
+    box.innerHTML=`<b>${esc(pr.msg)}</b><div class="row" style="margin-top:10px">
+      ${pr.kind==='respond'?`<button id="respondBtn" class="alt">出【${esc(pr.need)}】（先揀手牌）</button><button id="passBtn" class="ghost">唔出／放棄</button>`
+      :`<button id="discardBtn" class="alt">確認棄牌（已揀 <span id="discardN">0</span>/${pr.count}）</button>`}</div>`;
+    if(pr.kind==='respond'){
+      $('respondBtn').onclick=()=>{
+        if(!selectedCard){showErr('先喺手牌揀一張要出嘅牌');return}
+        clearErr();sendAction({kind:'respond',cardId:selectedCard});selectedCard=null;
+      };
+      $('passBtn').onclick=()=>{sendAction({kind:'pass'});selectedCard=null};
+    }else{
+      $('discardBtn').onclick=()=>{sendAction({kind:'discard',cardIds:[...discardSel]});discardSel.clear()};
+    }
+  }else if(pr){
+    const who=view.players.find(p=>p.id===pr.playerId);
+    box.style.display='block';box.innerHTML=`等 <b>${esc(who?who.name:'')}</b> 回應…`;
+  }else box.style.display='none';
+  // players
+  const myTurn=view.currentId===myId&&view.phase==='出牌階段'&&!view.winner;
+  $('players').innerHTML=view.players.map(p=>{
+    const equip=[p.equip.weapon,p.equip.armor,p.equip.plusHorse,p.equip.minusHorse].filter(Boolean).join(' · ');
+    return `<div class="player ${view.currentId===p.id?'turn':''} ${p.alive?'':'dead'} ${p.id===myId?'me':''} ${myTurn&&p.alive&&p.id!==myId?'targetable':''}" data-pid="${p.id}">
+      <div><b>${esc(p.name)}</b> ${p.id===myId?'(你)':''} ${p.isBot?'🤖':''} ${!p.connected&&!p.isBot?'📴':''}</div>
+      <div>${esc(p.general)} · ${esc(p.identity)} ${p.alive?'':'· 已死亡'}</div>
+      <div class="hp">${'♥'.repeat(Math.max(p.hp,0))}${'♡'.repeat(Math.max(p.maxHp-Math.max(p.hp,0),0))} ${p.hp}/${p.maxHp}</div>
+      <div class="meta">手牌 ${p.handCount} 張<br>技能【${esc(p.skill)}】${esc(p.skillDesc)}${equip?'<br>裝備：'+esc(equip):''}</div>
+    </div>`}).join('');
+  document.querySelectorAll('.player.targetable').forEach(el=>{
+    el.onclick=()=>onTargetClick(el.dataset.pid);
+  });
+  // my hand
+  if(me){
+    $('myInfo').textContent=`${me.general} · 身份【${me.identity}】· 技能【${me.skill}】${me.skillDesc}`;
+    $('hand').innerHTML=me.hand.map(c=>`<div class="pcard ${c.red?'red':''} ${selectedCard===c.id||discardSel.has(c.id)?'sel':''}" data-cid="${c.id}">
+      <div class="nm">${esc(c.name)}</div><div class="tp">${esc(c.type)}</div><div class="suit">${c.suit}${c.rank}</div></div>`).join('')
+      ||'<div class="meta">冇手牌</div>';
+    document.querySelectorAll('.pcard').forEach(el=>{
+      el.onclick=()=>{
+        const cid=parseInt(el.dataset.cid,10);
+        if(view.prompt&&view.prompt.playerId===myId&&view.prompt.kind==='discard'){
+          discardSel.has(cid)?discardSel.delete(cid):discardSel.add(cid);
+          renderGame();return;
+        }
+        selectedCard=(selectedCard===cid?null:cid);selectedTargets=[];clearErr();renderGame();
+      };
+    });
+  }
+  $('confirmBtn').disabled=!myTurn;
+  $('skillBtn').disabled=!myTurn;
+  $('endBtn').disabled=!myTurn;
+  const logEl=$('log');
+  logEl.innerHTML=view.log.map(esc).join('<br>');
+  logEl.scrollTop=logEl.scrollHeight;
+}
+function mySelectedCardObj(){
+  const me=view.players.find(p=>p.id===myId);
+  return me?me.hand.find(c=>c.id===selectedCard):null;
+}
+function onTargetClick(pid){
+  const card=mySelectedCardObj();
+  if(!card){showErr('先揀一張手牌，再撳目標');return}
+  clearErr();
+  if(card.name==='借刀殺人'){
+    selectedTargets.push(pid);
+    if(selectedTargets.length<2){$('hint').textContent='已揀持刀者，而家撳受害者';return}
+    sendAction({kind:'play',cardId:card.id,targetIds:selectedTargets});
+  }else{
+    sendAction({kind:'play',cardId:card.id,targetIds:[pid]});
+  }
+  selectedCard=null;selectedTargets=[];
+}
+$('confirmBtn').onclick=()=>{
+  const card=mySelectedCardObj();
+  if(!card){showErr('先揀一張手牌');return}
+  clearErr();sendAction({kind:'play',cardId:card.id,targetIds:selectedTargets});
+  selectedCard=null;selectedTargets=[];
+};
+$('skillBtn').onclick=()=>{
+  const card=mySelectedCardObj();
+  sendAction({kind:'skill',cardId:card?card.id:null,targetId:selectedTargets[0]||null});
+  selectedCard=null;selectedTargets=[];
+};
+$('endBtn').onclick=()=>{clearErr();sendAction({kind:'end'});selectedCard=null;selectedTargets=[]};
+$('againBtn').onclick=()=>location.reload();
+window.addEventListener('error',e=>{showErr('頁面錯誤：'+e.message+'。請重新整理再試。')});
+</script>
+</body>
+</html>
