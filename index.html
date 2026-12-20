@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>三國殺 · 朋友聯機版</title>
-<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <style>
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 body{margin:0;font-family:-apple-system,"PingFang HK","Microsoft JhengHei",sans-serif;background:#17110b;color:#f3e9d2}
@@ -52,7 +52,9 @@ button.alt{background:#3d5a3a}button.ghost{background:#3a2c1c;color:#e8c476}butt
 <input id="name" maxlength="12" placeholder="例如：阿明">
 <div class="row">
 <button id="createBtn">開房做房主</button>
+<button id="offlineBtn" class="ghost">離線同 AI 玩</button>
 </div>
+<div id="connStatus" class="small" style="margin-top:8px"></div>
 <hr style="border-color:#4a3820;margin:18px 0">
 <label>房號（朋友畀你嗰 6 個字）</label>
 <input id="joinCode" maxlength="6" placeholder="例如：K7M2QX" style="text-transform:uppercase;letter-spacing:4px;text-align:center">
@@ -63,6 +65,7 @@ button.alt{background:#3d5a3a}button.ghost{background:#3a2c1c;color:#e8c476}butt
 <section id="room" class="card hidden">
 <div class="small" style="text-align:center">房號（畀朋友輸入）</div>
 <div id="roomCode">------</div>
+<div id="roomStatus" class="small" style="text-align:center"></div>
 <div id="lobbyPlayers" style="margin:12px 0;line-height:1.9"></div>
 <div id="hostControls" class="hidden">
 <label>AI 補位數量（0–6）</label>
@@ -121,49 +124,97 @@ const shuffle=a=>{for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()
 function showErr(m){const e=$('err');e.style.display='block';e.textContent=m}
 function clearErr(){$('err').style.display='none'}
 /* ================= 連線 / 大廳 ================= */
-let peer=null,isHost=false,myId=null,hostConn=null,roomCode='';
-let lobby=[]; // host only: [{id,name,conn,connected}]
-let view=null; // latest personalised state from host
+let isHost=false,myId=null,roomCode='',offline=false;
+let lobby=[]; // host only: [{id,name,connected,lastSeen}]
+let view=null;
 let selectedCard=null,selectedTargets=[],discardSel=new Set();
-const PEER_PREFIX='sgsroom-hk-';
+const BROKERS=['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt','wss://test.mosquitto.org:8081/mqtt'];
+let mqttClients=[],seenMids=new Set(),guestWelcomed=false,helloTimer=null,pingTimer=null,presenceTimer=null;
 function myName(){const n=$('name').value.trim()||'玩家';localStorage.setItem('sgs-name',n);return n}
 $('name').value=localStorage.getItem('sgs-name')||'';
 function makeCode(){const c='ABCDEFGHJKMNPQRSTUVWXYZ23456789';let s='';for(let i=0;i<6;i++)s+=c[Math.floor(Math.random()*c.length)];return s}
-function peerReady(){
-  if(typeof Peer==='undefined'){showErr('載入唔到聯機程式（PeerJS）。請檢查網絡，重新整理頁面再試。');return false}
-  return true;
+function topicBase(){return 'sgs-hk-v1/'+roomCode.toLowerCase()}
+function setConnStatus(m){const a=$('connStatus'),b=$('roomStatus');if(a)a.textContent=m;if(b)b.textContent=m}
+function mqttPublish(topic,obj){
+  obj._mid=Math.random().toString(36).slice(2)+Date.now().toString(36);
+  const payload=JSON.stringify(obj);let sent=0;
+  for(const c of mqttClients){if(c&&c.connected){try{c.publish(topic,payload,{qos:1});sent++}catch(e){}}}
+  return sent;
 }
+function publishToPlayer(pid,obj){mqttPublish(topicBase()+'/to/'+pid,obj)}
+function connectBrokers(onMessage){
+  if(typeof mqtt==='undefined'){setConnStatus('⚠️ 載入唔到聯機程式，請檢查網絡後重新整理；或者用「離線同 AI 玩」。');return}
+  setConnStatus('連線中…（連接聯機伺服器）');
+  let connectedCount=0,failedCount=0;
+  BROKERS.forEach((url,idx)=>{
+    let client;
+    try{
+      client=mqtt.connect(url,{connectTimeout:8000,reconnectPeriod:4000,clean:true,
+        clientId:'sgs-'+Math.random().toString(36).slice(2,12)});
+    }catch(e){failedCount++;return}
+    mqttClients.push(client);
+    client.on('connect',()=>{
+      connectedCount++;
+      const topics=isHost?[topicBase()+'/toHost']:[topicBase()+'/to/'+myId,topicBase()+'/lobby'];
+      client.subscribe(topics,{qos:1});
+      setConnStatus('✅ 已連線（'+connectedCount+'/'+BROKERS.length+' 條線路）');
+      clearErr();
+      if(!isHost&&!guestWelcomed)sendHello();
+      if(isHost){broadcastLobby();if(G&&G.started)broadcast()}
+    });
+    client.on('message',(topic,payload)=>{
+      let d;try{d=JSON.parse(payload.toString())}catch(e){return}
+      if(d._mid){if(seenMids.has(d._mid))return;seenMids.add(d._mid);
+        if(seenMids.size>2000)seenMids=new Set([...seenMids].slice(-1000))}
+      onMessage(topic,d);
+    });
+    client.on('reconnect',()=>{if(!mqttClients.some(c=>c.connected))setConnStatus('連線中斷，重試中…')});
+    client.on('offline',()=>{if(!mqttClients.some(c=>c.connected))setConnStatus('連線中斷，重試中…（遊戲可繼續，恢復後自動同步）')});
+    client.on('error',()=>{
+      failedCount++;
+      if(!mqttClients.some(c=>c.connected)&&failedCount>=BROKERS.length)
+        setConnStatus('⚠️ 連唔到聯機伺服器，自動重試中…房主可以照開局同 AI 玩，或者返大廳用離線模式。');
+    });
+  });
+}
+function sendHello(){mqttPublish(topicBase()+'/toHost',{type:'hello',from:myId,name:myName()})}
 $('createBtn').onclick=()=>{
-  clearErr();if(!peerReady())return;
-  isHost=true;myId='host';roomCode=makeCode();
-  lobby=[{id:'host',name:myName(),conn:null,connected:true}];
-  peer=new Peer(PEER_PREFIX+roomCode.toLowerCase());
-  peer.on('open',()=>{showRoom();renderLobby()});
-  peer.on('connection',conn=>{
-    conn.on('data',d=>hostOnData(conn,d));
-    conn.on('close',()=>hostOnClose(conn));
-    conn.on('error',()=>hostOnClose(conn));
-  });
-  peer.on('error',e=>{
-    if(e.type==='unavailable-id'){roomCode=makeCode();peer.destroy();$('createBtn').click();return}
-    showErr('開房失敗：'+e.type+'。請重新整理再試，或者檢查網絡／防火牆。');
-  });
+  clearErr();offline=false;isHost=true;myId='host';roomCode=makeCode();
+  lobby=[{id:'host',name:myName(),connected:true,lastSeen:Date.now()}];
+  showRoom();renderLobby();
+  connectBrokers((topic,d)=>hostOnData(d));
+  // presence: mark guests disconnected if no ping for 25s
+  clearInterval(presenceTimer);
+  presenceTimer=setInterval(()=>{
+    let changed=false;
+    for(const p of lobby){
+      if(p.id!=='host'&&p.connected&&Date.now()-(p.lastSeen||0)>25000){p.connected=false;changed=true;hostOnClose(p.id)}
+    }
+    if(changed)renderLobby();
+  },5000);
+};
+$('offlineBtn').onclick=()=>{
+  clearErr();offline=true;isHost=true;myId='host';roomCode='離線';
+  lobby=[{id:'host',name:myName(),connected:true,lastSeen:Date.now()}];
+  showRoom();renderLobby();setConnStatus('離線模式：同 AI 對戰，唔需要網絡。揀 AI 數量後撳開始。');
 };
 $('joinBtn').onclick=()=>{
-  clearErr();if(!peerReady())return;
+  clearErr();
   const code=$('joinCode').value.trim().toUpperCase();
   if(code.length!==6){showErr('請輸入 6 個字嘅房號。');return}
-  isHost=false;roomCode=code;
-  peer=new Peer();
-  peer.on('open',()=>{
-    hostConn=peer.connect(PEER_PREFIX+code.toLowerCase(),{reliable:true});
-    const timer=setTimeout(()=>showErr('連唔到房主：房號可能錯、房主已離開，或者網絡阻擋 WebRTC。請核對房號再試。'),12000);
-    hostConn.on('open',()=>{clearTimeout(timer);hostConn.send({type:'hello',name:myName()});showRoom()});
-    hostConn.on('data',d=>guestOnData(d));
-    hostConn.on('close',()=>showErr('同房主斷線。牌局由房主主機運行，請叫房主保持頁面開住；重新整理後用同一名字入返同一房號可嘗試重連。'));
-    hostConn.on('error',e=>showErr('連線錯誤：'+e.type));
-  });
-  peer.on('error',e=>showErr('加入失敗：'+e.type+'。請核對房號同網絡再試。'));
+  offline=false;isHost=false;roomCode=code;guestWelcomed=false;
+  myId='p'+Math.random().toString(36).slice(2,10);
+  showRoom();$('lobbyPlayers').innerHTML='<div class="meta">連線中，等房主回應…</div>';
+  connectBrokers((topic,d)=>guestOnData(d));
+  clearInterval(helloTimer);
+  let tries=0;
+  helloTimer=setInterval(()=>{
+    if(guestWelcomed){clearInterval(helloTimer);return}
+    tries++;sendHello();
+    if(tries===7)showErr('等緊房主回應…請核對房號，叫房主保持頁面開住。系統會繼續自動重試。');
+  },3000);
+  clearInterval(pingTimer);
+  pingTimer=setInterval(()=>{if(guestWelcomed)mqttPublish(topicBase()+'/toHost',{type:'ping',from:myId})},10000);
 };
 function showRoom(){$('lobby').classList.add('hidden');$('room').classList.remove('hidden');$('roomCode').textContent=roomCode;
   $('hostControls').classList.toggle('hidden',!isHost);$('waitMsg').classList.toggle('hidden',isHost)}
@@ -173,8 +224,8 @@ function renderLobby(){
 }
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function guestOnData(d){
-  if(d.type==='welcome'){myId=d.id;renderLobbyGuest(d.lobby)}
-  else if(d.type==='lobby'){renderLobbyGuest(d.lobby)}
+  if(d.type==='welcome'){guestWelcomed=true;clearErr();myId=d.id;renderLobbyGuest(d.lobby);setConnStatus('✅ 已連線入房，等房主開始。')}
+  else if(d.type==='lobby'){if(guestWelcomed||d.lobby)renderLobbyGuest(d.lobby)}
   else if(d.type==='view'){view=d.view;renderGame()}
   else if(d.type==='error'){showErr(d.msg)}
 }
@@ -183,7 +234,7 @@ function renderLobbyGuest(names){
 }
 function sendAction(action){
   if(isHost){hostHandleAction('host',action)}
-  else if(hostConn&&hostConn.open){hostConn.send({type:'action',action})}
+  else if(guestWelcomed){mqttPublish(topicBase()+'/toHost',{type:'action',from:myId,action})}
   else showErr('未連上房主，動作送唔出。');
 }
 /* ================= 房主：牌局狀態 ================= */
@@ -203,29 +254,52 @@ function buildDeck(){
   }
   return shuffle(deck);
 }
-function hostOnData(conn,d){
+function hostOnData(d){
+  if(d.type==='ping'){
+    const p=lobby.find(x=>x.id===d.from);
+    if(p){const was=p.connected;p.lastSeen=Date.now();p.connected=true;
+      if(!was){renderLobby();const gp=G&&G.players.find(x=>x.id===p.id);if(gp){gp.autoAI=false;gp.connected=true;log(p.name+' 重連返入牌局');broadcast()}}}
+    return;
+  }
   if(d.type==='hello'){
-    // reconnect by same name
+    const pid=d.from;if(!pid)return;
+    // same player id re-hello (retry / reconnect)
+    const same=lobby.find(p=>p.id===pid);
+    if(same){same.connected=true;same.lastSeen=Date.now();
+      publishToPlayer(pid,{type:'welcome',id:pid,lobby:lobby.map(p=>p.name)});
+      if(G&&G.started)publishToPlayer(pid,{type:'view',view:viewFor(pid)});
+      renderLobby();return}
+    // reconnect by same name to a disconnected seat: adopt new id
     const exist=lobby.find(p=>p.name===d.name&&!p.connected&&p.id!=='host');
-    if(exist){exist.conn=conn;exist.connected=true;conn._pid=exist.id;
-      conn.send({type:'welcome',id:exist.id,lobby:lobby.map(p=>p.name)});
-      log(`${exist.name} 重連返入牌局`);broadcast();renderLobby();return}
-    if(G&&G.started){conn.send({type:'error',msg:'牌局已經開始，唔可以中途加入（重連要用返原本名字）。'});return}
-    if(lobby.length>=8){conn.send({type:'error',msg:'房間已滿（8 人）。'});return}
-    const id='p'+Math.random().toString(36).slice(2,8);
-    lobby.push({id,name:d.name||'玩家',conn,connected:true});conn._pid=id;
-    conn.send({type:'welcome',id,lobby:lobby.map(p=>p.name)});
+    if(exist){
+      const oldId=exist.id;exist.id=pid;exist.connected=true;exist.lastSeen=Date.now();
+      if(G){const gp=G.players.find(x=>x.id===oldId);if(gp){gp.id=pid;gp.autoAI=false;gp.connected=true}
+        if(G.currentId===oldId)G.currentId=pid;
+        if(promptState&&promptState.playerId===oldId)promptState.playerId=pid;
+        if(G.prompt&&G.prompt.playerId===oldId)G.prompt.playerId=pid;}
+      publishToPlayer(pid,{type:'welcome',id:pid,lobby:lobby.map(p=>p.name)});
+      log(exist.name+' 重連返入牌局');broadcast();renderLobby();return}
+    if(G&&G.started){publishToPlayer(pid,{type:'error',msg:'牌局已經開始，唔可以中途加入（重連要用返原本名字）。'});return}
+    if(lobby.length>=8){publishToPlayer(pid,{type:'error',msg:'房間已滿（8 人）。'});return}
+    lobby.push({id:pid,name:d.name||'玩家',connected:true,lastSeen:Date.now()});
+    publishToPlayer(pid,{type:'welcome',id:pid,lobby:lobby.map(p=>p.name)});
     renderLobby();broadcastLobby();return;
   }
-  if(d.type==='action'&&conn._pid)hostHandleAction(conn._pid,d.action);
+  if(d.type==='action'&&d.from){
+    const p=lobby.find(x=>x.id===d.from);
+    if(p){p.lastSeen=Date.now();p.connected=true}
+    hostHandleAction(d.from,d.action);
+  }
 }
-function hostOnClose(conn){
-  const p=lobby.find(x=>x.conn===conn);if(!p)return;
+function hostOnClose(pid){
+  const p=lobby.find(x=>x.id===pid);if(!p)return;
   p.connected=false;renderLobby();
-  if(G&&G.started){log(`${p.name} 斷線，暫由 AI 代打`);const gp=G.players.find(x=>x.id===p.id);if(gp)gp.autoAI=true;broadcast()}
+  if(G&&G.started){log(p.name+' 斷線，暫由 AI 代打');const gp=G.players.find(x=>x.id===p.id);if(gp){gp.autoAI=true;gp.connected=false}broadcast()}
 }
 function broadcastLobby(){
-  for(const p of lobby)if(p.conn&&p.conn.open)p.conn.send({type:'lobby',lobby:lobby.map(x=>x.name)});
+  if(offline)return;
+  mqttPublish(topicBase()+'/lobby',{type:'lobby',lobby:lobby.map(x=>x.name)});
+  for(const p of lobby)if(p.id!=='host')publishToPlayer(p.id,{type:'lobby',lobby:lobby.map(x=>x.name)});
 }
 $('startBtn').onclick=()=>{
   const bots=Math.max(0,Math.min(6,parseInt($('botCount').value||'0',10)));
@@ -276,8 +350,8 @@ function viewFor(pid){
 function broadcast(){
   if(!G)return;
   view=viewFor('host');renderGame();
-  for(const p of lobby){
-    if(p.conn&&p.conn.open)p.conn.send({type:'view',view:viewFor(p.id)});
+  if(!offline)for(const p of lobby){
+    if(p.id!=='host')publishToPlayer(p.id,{type:'view',view:viewFor(p.id)});
   }
 }
 function P(id){return G.players.find(p=>p.id===id)}
@@ -557,7 +631,7 @@ async function hostPlayCard(pid,cardId,targetIds){
 }
 function sendErrorTo(pid,msg){
   if(pid==='host')showErr(msg);
-  else{const lp=lobby.find(x=>x.id===pid);if(lp&&lp.conn&&lp.conn.open)lp.conn.send({type:'error',msg})}
+  else if(!offline){publishToPlayer(pid,{type:'error',msg})}
 }
 async function hostSkill(pid,cardId,targetId){
   const p=P(pid);if(!p||p.skillUsed)return;
